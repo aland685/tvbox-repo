@@ -1,0 +1,30 @@
+services:
+  tvbox-repo:
+    build: .
+    image: tvbox-repo:0.1.0
+    container_name: tvbox-repo
+    restart: unless-stopped
+    init: true
+    ports:
+      - "20250:20250"
+    environment:
+      TZ: Asia/Shanghai
+      # 管理页密码，留空则不校验（仅建议内网使用）
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # 自动同步间隔（小时），0 表示关闭
+      AUTO_SYNC_HOURS: "${AUTO_SYNC_HOURS:-0}"
+    volumes:
+      - ./data:/data
+
+  # MoonTVPlus 的桥接服务（如果已经部署，可删掉这一段）
+  # tvbox-bridge:
+  #   image: mtvdkr/tvbox-bridge
+  #   container_name: tvbox-bridge
+  #   restart: unless-stopped
+  #   ports:
+  #     - "8787:8787"
+  #   environment:
+  #     BRIDGE_TOKEN: "${BRIDGE_TOKEN}"
+  #     TZ: Asia/Shanghai
+  #   volumes:
+  #     - ./bridge-data:/data

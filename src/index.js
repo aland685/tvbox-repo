@@ -1,0 +1,63 @@
+import Fastify from 'fastify';
+import { ensureDirs } from './store.js';
+import { loadSettings } from './settings.js';
+import { registerPublic } from './routes/public.js';
+import { registerAdmin } from './routes/admin.js';
+import { syncAll } from './sync.js';
+
+const PORT = Number(process.env.PORT || 20250);
+const HOST = process.env.HOST || '0.0.0.0';
+
+ensureDirs();
+
+const app = Fastify({
+  logger: false,
+  bodyLimit: 5 * 1024 * 1024,
+  trustProxy: true,
+});
+
+registerPublic(app);
+registerAdmin(app);
+
+app.get('/', async (_req, reply) =>
+  reply.send({
+    name: 'tvbox-repo',
+    version: '0.1.0',
+    admin: '/admin',
+    all: '/all',
+    multiple: '/multiple',
+    health: '/health',
+  })
+);
+
+app.setErrorHandler((error, _req, reply) => {
+  console.error('[error]', error);
+  if (reply.sent) return;
+  reply.code(error.statusCode || 500).send({ error: error.message || String(error) });
+});
+
+const settings = loadSettings();
+if (settings.autoSyncHours > 0) {
+  const interval = Math.max(1, settings.autoSyncHours) * 3600 * 1000;
+  setInterval(() => {
+    syncAll().catch((error) => console.warn('[auto-sync]', error.message));
+  }, interval).unref();
+  console.log(`[tvbox-repo] 自动同步：每 ${settings.autoSyncHours} 小时`);
+}
+
+await app.listen({ port: PORT, host: HOST });
+console.log(`[tvbox-repo] http://127.0.0.1:${PORT}  管理页 /admin  入口 /all`);
+
+let closing = false;
+async function shutdown(signal) {
+  if (closing) return;
+  closing = true;
+  console.log(`\n[tvbox-repo] ${signal}，正在关闭`);
+  try {
+    await app.close();
+  } finally {
+    process.exit(0);
+  }
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
