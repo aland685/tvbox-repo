@@ -4,6 +4,7 @@ import { loadSettings } from './settings.js';
 import { registerPublic } from './routes/public.js';
 import { registerAdmin } from './routes/admin.js';
 import { syncAll } from './sync.js';
+import { startHealthScheduler } from './health.js';
 
 const PORT = Number(process.env.PORT || 20250);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -72,6 +73,7 @@ if (settings.autoSyncHours > 0) {
 
 await app.listen({ port: PORT, host: HOST });
 console.log(`[tvbox-repo] http://127.0.0.1:${PORT}  管理页 /admin  入口 /all`);
+startHealthScheduler();
 
 let closing = false;
 async function shutdown(signal) {

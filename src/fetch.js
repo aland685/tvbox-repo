@@ -21,12 +21,16 @@ export async function fetchBuffer(url, options = {}) {
     timeoutMs = 20000,
     maxBytes = DEFAULT_MAX_BYTES,
     userAgent = 'tvbox-repo/0.1',
+    method = 'GET',
+    body,
   } = options;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('请求超时')), timeoutMs);
   try {
     const response = await fetch(url, {
+      method,
+      body,
       redirect: 'follow',
       signal: controller.signal,
       headers: {

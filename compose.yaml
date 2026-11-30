@@ -13,6 +13,14 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       # 自动同步间隔（小时），0 表示关闭
       AUTO_SYNC_HOURS: "${AUTO_SYNC_HOURS:-0}"
+      # 每日巡检小时（0-23）
+      HEALTH_HOUR: "${HEALTH_HOUR:-3}"
+      # 发布上限 / 每源上限
+      PUBLISH_LIMIT: "${PUBLISH_LIMIT:-200}"
+      PER_SOURCE_LIMIT: "${PER_SOURCE_LIMIT:-50}"
+      # 深度检测：填桥接地址和 Token（与 MoonTV 的桥接一致）
+      # TVBOX_BRIDGE_URL: "http://tvbox-bridge:8787"
+      # TVBOX_BRIDGE_TOKEN: "${BRIDGE_TOKEN}"
     volumes:
       - ./data:/data
 

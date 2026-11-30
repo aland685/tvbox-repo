@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fetchBuffer } from '../fetch.js';
+import { collectEntries } from '../entries.js';
 import { mergeConfigs } from '../merge.js';
 import { absolutize } from '../normalize.js';
 import { assetCachePath, md5hex, unb64url } from '../assets.js';
+import { loadPublish } from '../publish.js';
 import { getSource, listSources, readChildConfig } from '../store.js';
 import { loadSettings } from '../settings.js';
 
@@ -14,19 +16,6 @@ function baseUrl(req, settings) {
     .trim();
   const host = req.headers.host || `127.0.0.1:${process.env.PORT || 20250}`;
   return `${proto}://${host}`;
-}
-
-function collectEntries() {
-  const entries = [];
-  for (const source of listSources()) {
-    if (!source.enabled) continue;
-    for (const child of source.children || []) {
-      if (!child.enabled || (child.status !== 'ok' && child.status !== 'stale')) continue;
-      const config = readChildConfig(source.id, child.id);
-      if (config) entries.push({ source, child, config });
-    }
-  }
-  return entries;
 }
 
 function guessContentType(url) {
@@ -49,6 +38,13 @@ function cors(reply) {
   reply.header('Access-Control-Allow-Methods', 'GET,HEAD,OPTIONS');
   reply.header('Access-Control-Allow-Headers', '*');
   return reply;
+}
+
+function mergedFor(req, allowedKeys) {
+  const settings = loadSettings();
+  const entries = collectEntries();
+  const merged = mergeConfigs(entries, settings, allowedKeys);
+  return { settings, entries, merged };
 }
 
 async function serveAsset(req, reply) {
@@ -166,6 +162,7 @@ export function registerPublic(app) {
         }
       }
     }
+    const publish = loadPublish();
     return reply.send({
       status: 'ok',
       uptime: Math.floor(process.uptime()),
@@ -174,17 +171,32 @@ export function registerPublic(app) {
       children,
       enabledChildren,
       sites,
+      published: publish?.siteKeys?.length || 0,
+      publishVersion: publish?.version || 0,
+      publishedAt: publish?.createdAt || 0,
     });
   });
 
   app.get('/all', async (req, reply) => {
-    const settings = loadSettings();
-    const entries = collectEntries();
-    const merged = mergeConfigs(entries, settings);
+    const publish = loadPublish();
+    const allowed = publish?.siteKeys || null;
+    const { settings, entries, merged } = mergedFor(req, allowed);
     cors(reply);
     reply.header('Cache-Control', 'no-store');
     reply.header('X-Tvbox-Sources', String(entries.length));
     reply.header('X-Tvbox-Sites', String(merged.stats.sites));
+    reply.header('X-Tvbox-Published', allowed ? '1' : '0');
+    reply.header('X-Tvbox-Version', String(publish?.version || 0));
+    return reply.send(absolutize(merged.config, baseUrl(req, settings)));
+  });
+
+  app.get('/all-raw', async (req, reply) => {
+    const { settings, entries, merged } = mergedFor(req, null);
+    cors(reply);
+    reply.header('Cache-Control', 'no-store');
+    reply.header('X-Tvbox-Sources', String(entries.length));
+    reply.header('X-Tvbox-Sites', String(merged.stats.sites));
+    reply.header('X-Tvbox-Published', '0');
     return reply.send(absolutize(merged.config, baseUrl(req, settings)));
   });
 

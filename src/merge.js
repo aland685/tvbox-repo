@@ -1,11 +1,4 @@
-function sanitizeKey(value) {
-  // 只处理会破坏 URL/路径的字符，保留中文、emoji 等原始 key
-  return (
-    String(value ?? '')
-      .replace(/[/\\\u0000-\u001f]/g, '_')
-      .trim() || 'site'
-  );
-}
+import { buildSiteIndex } from './site-index.js';
 
 function pushUnique(list, seen, value, key) {
   if (!value) return;
@@ -26,14 +19,36 @@ function mergeArrayField(target, seen, value) {
 
 /**
  * 把多个单仓配置合并成一个“单仓”配置。
- * - 站点 key 加源前缀，避免冲突
+ * - 站点 key 与 buildSiteIndex 完全一致
+ * - allowedKeys 存在时只输出发布快照里的站点
  * - 每个站点保留自己的 jar
  * - parses/lives/flags/headers 去重
  * - 全局 spider 清空（已下发到每个站点）
  */
-export function mergeConfigs(entries, settings = {}) {
+export function mergeConfigs(entries, settings = {}, allowedKeys = null) {
   const maxTotalSites = Number(settings.maxTotalSites || 2000);
+  const index = buildSiteIndex(entries);
+  const rank = Array.isArray(allowedKeys)
+    ? new Map(allowedKeys.map((key, i) => [key, i]))
+    : null;
+  const allowed = allowedKeys instanceof Set ? allowedKeys : rank ? new Set(allowedKeys) : null;
+
   const sites = [];
+  let truncated = false;
+  for (const item of index.sites) {
+    if (allowed && !allowed.has(item.fullKey)) continue;
+    sites.push({ ...item.site, key: item.fullKey });
+  }
+
+  // 发布快照是有序的：按健康分/置顶排序输出
+  if (rank) {
+    sites.sort((a, b) => (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER));
+  }
+  if (sites.length > maxTotalSites) {
+    sites.length = maxTotalSites;
+    truncated = true;
+  }
+
   const parses = [];
   const lives = [];
   const flags = [];
@@ -45,7 +60,6 @@ export function mergeConfigs(entries, settings = {}) {
   const ijk = [];
   const danmaku = [];
 
-  const seenSites = new Set();
   const seenParses = new Set();
   const seenLives = new Set();
   const seenFlags = new Set();
@@ -60,28 +74,10 @@ export function mergeConfigs(entries, settings = {}) {
   let wallpaper = '';
   let warning = '';
   let logo = '';
-  let truncated = false;
 
   for (const entry of entries) {
-    const source = entry.source;
-    const child = entry.child;
     const config = entry.config;
     if (!config) continue;
-
-    const prefix = sanitizeKey(`${source.id}_${child.id}`);
-
-    for (const site of config.sites || []) {
-      if (sites.length >= maxTotalSites) {
-        truncated = true;
-        break;
-      }
-      const baseKey = `${prefix}__${sanitizeKey(site.key)}`;
-      let key = baseKey;
-      let suffix = 2;
-      while (seenSites.has(key)) key = `${baseKey}__${suffix++}`;
-      seenSites.add(key);
-      sites.push({ ...site, key });
-    }
 
     for (const item of config.parses || []) {
       pushUnique(parses, seenParses, item, `${item.type}|${item.url}`);
@@ -138,6 +134,7 @@ export function mergeConfigs(entries, settings = {}) {
     config,
     stats: {
       sources: entries.length,
+      candidates: index.sites.length,
       sites: sites.length,
       parses: parses.length,
       lives: lives.length,

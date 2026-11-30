@@ -40,6 +40,14 @@ export const adminHtml = `<!doctype html>
   .hint { color:var(--muted); font-size:12px; margin-top:8px; }
   .stats { display:flex; gap:14px; flex-wrap:wrap; color:var(--muted); font-size:12px; }
   .stats b { color:var(--text); font-weight:600; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; white-space:nowrap; }
+  td.err { color:var(--err); max-width:280px; word-break:break-all; }
+  .status-ok { color:var(--ok); }
+  .status-fail { color:var(--err); }
+  .status-unverified { color:var(--muted); }
+  .pin-btn { padding:2px 6px; font-size:11px; }
   .toast { position:fixed; right:18px; bottom:18px; background:#1c2230; border:1px solid var(--line); padding:10px 14px; border-radius:8px; display:none; }
   .toast.show { display:block; }
   a { color:var(--accent); }
@@ -68,21 +76,68 @@ export const adminHtml = `<!doctype html>
   <section id="sources"></section>
 
   <section class="card">
+    <h2>健康与发布</h2>
+    <div class="row" id="healthSummary"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="healthRun">立即检测并发布</button>
+      <button id="healthCheck">仅检测 CMS</button>
+      <button id="healthDeep">深度检测</button>
+      <button id="publishBtn">仅发布</button>
+      <button id="rollbackBtn">回滚</button>
+    </div>
+    <div class="hint" id="publishInfo"></div>
+    <div class="row" style="margin-top:10px">
+      <select id="healthStatus">
+        <option value="all">全部</option>
+        <option value="fail">失败</option>
+        <option value="unverified">未检测</option>
+        <option value="ok">正常</option>
+      </select>
+      <input id="healthSearch" class="grow" placeholder="搜索站点 / 源">
+      <button id="healthRefresh">刷新</button>
+    </div>
+    <div id="healthTable"></div>
+  </section>
+
+  <section class="card">
     <h2>全局设置</h2>
     <div class="row">
       <label>总站点上限 <input id="maxTotalSites" type="number" style="width:110px"></label>
       <label>单源子仓上限 <input id="maxChildren" type="number" style="width:110px"></label>
       <label>自动同步（小时，0=关闭） <input id="autoSyncHours" type="number" style="width:110px"></label>
       <label class="grow">对外地址（可选） <input id="publicBaseUrl" placeholder="http://192.168.1.10:20250"></label>
-      <button id="saveSettings">保存</button>
     </div>
-    <div class="hint">对外地址留空时，按请求的 Host 自动生成，一般不需要填。</div>
+    <div class="row" style="margin-top:10px">
+      <label class="grow">桥接地址 <input id="bridgeUrl" placeholder="http://192.168.1.10:8787"></label>
+      <label>桥接 Token <input id="bridgeToken" type="password" placeholder="留空不修改"></label>
+      <label><input type="checkbox" id="clearBridgeToken"> 清除 Token</label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>发布上限 <input id="publishLimit" type="number" style="width:100px"></label>
+      <label>每源上限 <input id="perSourceLimit" type="number" style="width:100px"></label>
+      <label>失败阈值 <input id="failThreshold" type="number" style="width:90px"></label>
+      <label>宽限天数 <input id="graceDays" type="number" style="width:90px"></label>
+      <label>巡检小时 <input id="healthHour" type="number" style="width:80px"></label>
+      <label>深度检测上限 <input id="deepProbeLimit" type="number" style="width:100px"></label>
+      <label><input type="checkbox" id="includeUnverified"> 未检测站点先放行</label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="saveSettings">保存设置</button>
+    </div>
+    <div class="hint">对外地址留空时，按请求的 Host 自动生成，一般不需要填。深度检测需要填桥接地址/Token，并且桥接当前已加载 /all。</div>
   </section>
 </main>
 <div class="toast" id="toast"></div>
 <script>
 const $ = (s) => document.querySelector(s);
 let timer = null;
+let settingsLoaded = false;
+const STATUS_TEXT = { ok: '正常', fail: '失败', unverified: '未检测' };
+
+function fmtTime(ts) {
+  if (!ts) return '-';
+  return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+}
 
 function toast(msg) {
   const el = $('#toast');
@@ -124,13 +179,42 @@ function render(state) {
   }
   $('#stats').innerHTML = '<span>源 <b>' + sources.length + '</b></span><span>子仓 <b>' + children + '</b></span><span>已启用 <b>' + enabledChildren + '</b></span><span>站点 <b>' + sites + '</b></span>';
 
-  $('#maxTotalSites').value = state.settings.maxTotalSites || 2000;
-  $('#maxChildren').value = state.settings.maxChildren || 30;
-  $('#autoSyncHours').value = state.settings.autoSyncHours || 0;
-  $('#publicBaseUrl').value = state.settings.publicBaseUrl || '';
+  $('#bridgeToken').placeholder = state.settings.bridgeTokenSet ? '已设置，留空不修改' : '留空不修改';
+  if (!settingsLoaded) {
+    $('#maxTotalSites').value = state.settings.maxTotalSites || 2000;
+    $('#maxChildren').value = state.settings.maxChildren || 30;
+    $('#autoSyncHours').value = state.settings.autoSyncHours || 0;
+    $('#publicBaseUrl').value = state.settings.publicBaseUrl || '';
+    $('#bridgeUrl').value = state.settings.bridgeUrl || '';
+    $('#bridgeToken').value = '';
+    $('#clearBridgeToken').checked = false;
+    $('#publishLimit').value = state.settings.publishLimit ?? 200;
+    $('#perSourceLimit').value = state.settings.perSourceLimit ?? 50;
+    $('#failThreshold').value = state.settings.failThreshold ?? 3;
+    $('#graceDays').value = state.settings.graceDays ?? 7;
+    $('#healthHour').value = state.settings.healthHour ?? 3;
+    $('#deepProbeLimit').value = state.settings.deepProbeLimit ?? 30;
+    $('#includeUnverified').checked = state.settings.includeUnverified !== false;
+    settingsLoaded = true;
+  }
+
+  const h = state.health || {};
+  $('#healthSummary').innerHTML =
+    '<span>站点 <b>' + (h.total || 0) + '</b></span>' +
+    '<span>正常 <b>' + (h.ok || 0) + '</b></span>' +
+    '<span>失败 <b>' + (h.fail || 0) + '</b></span>' +
+    '<span>未检测 <b>' + (h.unverified || 0) + '</b></span>' +
+    '<span>已发布 <b>' + (h.published || 0) + '</b></span>' +
+    (h.running ? '<span>巡检中…</span>' : '');
+  const p = state.publish;
+  $('#publishInfo').textContent = p
+    ? '当前发布 v' + p.version + '，' + (p.siteKeys ? p.siteKeys.length : 0) + ' 个站点，' + fmtTime(p.createdAt) + '。发布后请到 MoonTV 点一次「加载/更新配置」。'
+    : '还没有发布快照，/all 当前输出全部启用站点。';
 
   if (!sources.length) {
     $('#sources').innerHTML = '<section class="card"><div class="hint">还没有源。添加一个配置地址或导航页地址开始。</div></section>';
+    clearTimeout(timer);
+    timer = setTimeout(load, 8000);
     return;
   }
 
@@ -193,6 +277,82 @@ async function run(fn, msg) {
   catch (e) { toast('失败: ' + e.message); return false; }
 }
 
+async function loadHealth() {
+  const status = $('#healthStatus').value;
+  const q = $('#healthSearch').value.trim();
+  try {
+    const data = await api('/admin/api/health?limit=200&status=' + encodeURIComponent(status) + '&q=' + encodeURIComponent(q));
+    renderHealth(data);
+  } catch (e) {
+    $('#healthTable').innerHTML = '<div class="hint" style="color:var(--err)">读取失败: ' + esc(e.message) + '</div>';
+  }
+}
+
+function renderHealth(data) {
+  const rows = data.rows || [];
+  if (!rows.length) {
+    $('#healthTable').innerHTML = '<div class="hint">没有匹配的站点。</div>';
+    return;
+  }
+  const html = rows.map((row) => {
+    const status = row.status || 'unverified';
+    const pinButtons = row.pinned
+      ? '<button class="small pin-btn" data-pin="" data-key="' + esc(row.fullKey) + '">取消</button>'
+      : '<button class="small pin-btn" data-pin="include" data-key="' + esc(row.fullKey) + '">置顶</button>' +
+        '<button class="small pin-btn" data-pin="exclude" data-key="' + esc(row.fullKey) + '">排除</button>';
+    return '<tr>' +
+      '<td class="status-' + esc(status) + '">' + esc(STATUS_TEXT[status] || status) + '</td>' +
+      '<td><div>' + esc(row.name) + '</div><div class="source-url">' + esc(row.fullKey) + '</div></td>' +
+      '<td>' + esc(row.sourceName) + '<div class="source-url">' + esc(row.childName) + '</div></td>' +
+      '<td>' + (row.needsCompanion ? 'spider' : 'cms') + '</td>' +
+      '<td>' + Number(row.score || 0).toFixed(2) + '</td>' +
+      '<td>' + (row.latencyMs ? row.latencyMs + 'ms' : '-') + '</td>' +
+      '<td>' + esc(fmtTime(row.checkedAt)) + '</td>' +
+      '<td class="err">' + esc(row.error || '') + '</td>' +
+      '<td>' + pinButtons + '</td>' +
+      '</tr>';
+  }).join('');
+  $('#healthTable').innerHTML =
+    '<div class="hint">共 ' + (data.total || 0) + ' 个，显示前 ' + rows.length + ' 个（最多 200）。</div>' +
+    '<table><thead><tr><th>状态</th><th>站点</th><th>来源</th><th>类型</th><th>分数</th><th>延迟</th><th>最后检测</th><th>错误</th><th>操作</th></tr></thead><tbody>' + html + '</tbody></table>';
+  document.querySelectorAll('[data-pin]').forEach((btn) => btn.onclick = () => run(async () => {
+    await api('/admin/api/health/site', {
+      method: 'PATCH',
+      body: JSON.stringify({ fullKey: btn.dataset.key, pinned: btn.dataset.pin || null })
+    });
+    await loadHealth();
+  }, '已更新置顶'));
+}
+
+$('#healthRun').onclick = () => run(
+  () => api('/admin/api/health/run', { method: 'POST', body: JSON.stringify({ sync: true, deep: true, publish: true }) }),
+  '已开始巡检'
+).then(() => setTimeout(loadHealth, 1500));
+
+$('#healthCheck').onclick = () => run(
+  () => api('/admin/api/health/run', { method: 'POST', body: JSON.stringify({ sync: false, deep: false, publish: false }) }),
+  '已开始 CMS 检测'
+).then(() => setTimeout(loadHealth, 1500));
+
+$('#healthDeep').onclick = () => run(
+  () => api('/admin/api/health/run', { method: 'POST', body: JSON.stringify({ sync: false, deep: true, publish: false }) }),
+  '已开始深度检测'
+).then(() => setTimeout(loadHealth, 1500));
+
+$('#publishBtn').onclick = () => run(
+  () => api('/admin/api/publish', { method: 'POST', body: '{}' }),
+  '已发布'
+).then(() => loadHealth());
+
+$('#rollbackBtn').onclick = () => {
+  if (!confirm('回滚到上一个发布版本？')) return;
+  run(() => api('/admin/api/publish/rollback', { method: 'POST', body: '{}' }), '已回滚').then(() => loadHealth());
+};
+
+$('#healthRefresh').onclick = () => loadHealth();
+$('#healthStatus').onchange = () => loadHealth();
+$('#healthSearch').onkeydown = (e) => { if (e.key === 'Enter') loadHealth(); };
+
 $('#addBtn').onclick = () => {
   const url = $('#url').value.trim();
   if (!url) return toast('请填写地址');
@@ -221,11 +381,26 @@ $('#saveSettings').onclick = () => run(() => api('/admin/api/settings', {
     maxTotalSites: Number($('#maxTotalSites').value) || 2000,
     maxChildren: Number($('#maxChildren').value) || 30,
     autoSyncHours: Number($('#autoSyncHours').value) || 0,
-    publicBaseUrl: $('#publicBaseUrl').value.trim()
+    publicBaseUrl: $('#publicBaseUrl').value.trim(),
+    bridgeUrl: $('#bridgeUrl').value.trim(),
+    bridgeToken: $('#bridgeToken').value.trim(),
+    clearBridgeToken: $('#clearBridgeToken').checked,
+    publishLimit: Number($('#publishLimit').value) || 0,
+    perSourceLimit: Number($('#perSourceLimit').value) || 0,
+    failThreshold: Number($('#failThreshold').value) || 3,
+    graceDays: Number($('#graceDays').value) || 7,
+    healthHour: Number($('#healthHour').value) || 0,
+    deepProbeLimit: Number($('#deepProbeLimit').value) || 0,
+    includeUnverified: $('#includeUnverified').checked
   })
-}), '设置已保存');
+}), '设置已保存').then((ok) => {
+  if (!ok) return;
+  $('#bridgeToken').value = '';
+  $('#clearBridgeToken').checked = false;
+});
 
 load();
+loadHealth();
 </script>
 </body>
 </html>`;
