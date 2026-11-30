@@ -94,7 +94,11 @@ function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 async function api(path, options) {
-  const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, options || {}));
+  const opts = Object.assign({}, options || {});
+  const headers = Object.assign({}, opts.headers || {});
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  opts.headers = headers;
+  const res = await fetch(path, opts);
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
@@ -103,7 +107,7 @@ async function api(path, options) {
 }
 
 function badge(status) {
-  const map = { ok: '正常', partial: '部分失败', error: '失败', syncing: '同步中', idle: '未同步' };
+  const map = { ok: '正常', stale: '缓存可用', partial: '部分失败', error: '失败', syncing: '同步中', idle: '未同步' };
   return '<span class="badge ' + esc(status) + '">' + esc(map[status] || status || '未知') + '</span>';
 }
 
@@ -131,7 +135,9 @@ function render(state) {
 
   $('#sources').innerHTML = sources.map((s) => {
     const childRows = (s.children || []).map((c) => {
-      const meta = c.status === 'ok' ? (c.siteCount + ' 站点') : (c.error || '');
+      const meta = (c.status === 'ok' || c.status === 'stale')
+        ? (c.siteCount + ' 站点' + (c.status === 'stale' ? '（缓存）' : ''))
+        : (c.error || '');
       return '<div class="child">' +
         '<input type="checkbox" data-child="' + esc(c.id) + '" data-source="' + esc(s.id) + '"' + (c.enabled ? ' checked' : '') + '>' +
         '<span class="name" title="' + esc(c.url) + '">' + esc(c.name) + '</span>' +
@@ -151,7 +157,7 @@ function render(state) {
       '</section>';
   }).join('');
 
-  document.querySelectorAll('[data-sync]').forEach((btn) => btn.onclick = () => run(() => api('/admin/api/sources/' + btn.dataset.sync + '/sync', { method: 'POST' }), '已开始同步'));
+  document.querySelectorAll('[data-sync]').forEach((btn) => btn.onclick = () => run(() => api('/admin/api/sources/' + btn.dataset.sync + '/sync', { method: 'POST', body: '{}' }), '已开始同步'));
   document.querySelectorAll('[data-toggle]').forEach((btn) => btn.onclick = () => run(async () => {
     const s = sources.find((x) => x.id === btn.dataset.toggle);
     await api('/admin/api/sources/' + s.id, { method: 'PATCH', body: JSON.stringify({ enabled: !s.enabled }) });

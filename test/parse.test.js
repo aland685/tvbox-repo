@@ -51,15 +51,22 @@ test('decode2423 往返', () => {
   assert.equal(looseJson(raw).sites[0].key, 'a');
 });
 
-test('scrapeNav 提取复制项、相对链接和脚本里的地址', () => {
+test('scrapeNav 有复制项时优先只取复制项', () => {
   const html = `
     <div data-clipboard-text="http://a.example/tv"></div>
+    <a href="/b.json">b</a>
+  `;
+  const urls = scrapeNav(html, 'https://nav.example/');
+  assert.deepEqual(urls, ['http://a.example/tv']);
+});
+
+test('scrapeNav 没有复制项时提取相对链接和脚本里的配置地址', () => {
+  const html = `
     <a href="/b.json">b</a>
     <script>var u = "https://c.example/c.json";</script>
     <img src="https://a.example/logo.png">
   `;
   const urls = scrapeNav(html, 'https://nav.example/');
-  assert.ok(urls.includes('http://a.example/tv'));
   assert.ok(urls.includes('https://nav.example/b.json'));
   assert.ok(urls.includes('https://c.example/c.json'));
   assert.ok(!urls.some((url) => url.endsWith('.png')));

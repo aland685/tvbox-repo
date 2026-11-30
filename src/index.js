@@ -16,6 +16,31 @@ const app = Fastify({
   trustProxy: true,
 });
 
+// 允许空 body 的 POST/PATCH（管理页的“同步”按钮不带 body）
+app.addHook('onRequest', async (req) => {
+  if ((req.method === 'POST' || req.method === 'PATCH') && !req.headers['content-type']) {
+    req.headers['content-type'] = 'application/json';
+  }
+});
+app.removeContentTypeParser('application/json');
+app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+  if (!body || !String(body).trim()) return done(null, {});
+  try {
+    done(null, JSON.parse(body));
+  } catch (error) {
+    error.statusCode = 400;
+    done(error);
+  }
+});
+app.addContentTypeParser('*', { parseAs: 'string' }, (_req, body, done) => {
+  if (!body || !String(body).trim()) return done(null, {});
+  try {
+    done(null, JSON.parse(body));
+  } catch {
+    done(null, {});
+  }
+});
+
 registerPublic(app);
 registerAdmin(app);
 

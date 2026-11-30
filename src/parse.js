@@ -221,12 +221,27 @@ const SKIP_HOSTS = [
   't.me',
   'telegram.me',
   'github.com/fongmi',
+  'xiaomark.com',
+  'shop.tjkapp.com',
+  'my.ksust.com',
+  'my.henghost.com',
+  'foodieguide.com',
+  'adzhp.xyz',
+  'sankei.mo',
+  'zstatic.net',
+  'tv.cctv.com',
 ];
 
-/** 从导航页里提取候选配置地址。 */
+function looksLikeConfig(url) {
+  if (/\.(?:json|txt|m3u|webp|php)(?:[?#]|$)/i.test(url)) return true;
+  if (/\/(?:tv|dc|xhz|4k|config|api|box|m|jx|json)(?:[/?#]|$)/i.test(url)) return true;
+  return false;
+}
+
+/** 从导航页里提取候选配置地址。有“复制”按钮时优先只取复制项。 */
 export function scrapeNav(html, baseUrl, limit = 40) {
   const found = new Set();
-  const add = (raw) => {
+  const add = (raw, configOnly = false) => {
     if (!raw) return;
     const value = String(raw).trim();
     if (!value || value.startsWith('#') || value.startsWith('javascript:')) return;
@@ -238,16 +253,24 @@ export function scrapeNav(html, baseUrl, limit = 40) {
     }
     if (!/^https?:\/\//i.test(url)) return;
     if (ASSET_EXT.test(url)) return;
+    if (configOnly && !looksLikeConfig(url)) return;
     const host = new URL(url).hostname.toLowerCase();
     if (SKIP_HOSTS.some((h) => host === h || host.endsWith('.' + h))) return;
     if (url.replace(/\/+$/, '') === String(baseUrl).replace(/\/+$/, '')) return;
     found.add(url);
   };
 
-  for (const m of html.matchAll(/data-clipboard-text\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
-  for (const m of html.matchAll(/data-(?:clipboard|url|href)\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
-  for (const m of html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
-  for (const m of html.matchAll(/https?:\/\/[^\s"'<>`\\]+/gi)) add(m[0]);
+  const clipboard = [...html.matchAll(/data-clipboard-text\s*=\s*["']([^"']+)["']/gi)].map(
+    (m) => m[1]
+  );
+  if (clipboard.length) {
+    for (const value of clipboard) add(value);
+    return [...found].slice(0, limit);
+  }
+
+  for (const m of html.matchAll(/data-(?:clipboard|url|href)\s*=\s*["']([^"']+)["']/gi)) add(m[1], true);
+  for (const m of html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)) add(m[1], true);
+  for (const m of html.matchAll(/https?:\/\/[^\s"'<>`\\]+/gi)) add(m[0], true);
 
   return [...found].slice(0, limit);
 }

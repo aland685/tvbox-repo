@@ -21,7 +21,7 @@ function collectEntries() {
   for (const source of listSources()) {
     if (!source.enabled) continue;
     for (const child of source.children || []) {
-      if (!child.enabled || child.status !== 'ok') continue;
+      if (!child.enabled || (child.status !== 'ok' && child.status !== 'stale')) continue;
       const config = readChildConfig(source.id, child.id);
       if (config) entries.push({ source, child, config });
     }
@@ -161,7 +161,9 @@ export function registerPublic(app) {
       for (const child of source.children || []) {
         children += 1;
         if (child.enabled) enabledChildren += 1;
-        if (child.enabled && child.status === 'ok') sites += child.siteCount || 0;
+        if (child.enabled && (child.status === 'ok' || child.status === 'stale')) {
+          sites += child.siteCount || 0;
+        }
       }
     }
     return reply.send({
@@ -193,7 +195,7 @@ export function registerPublic(app) {
     for (const source of listSources()) {
       if (!source.enabled) continue;
       for (const child of source.children || []) {
-        if (!child.enabled || child.status !== 'ok') continue;
+        if (!child.enabled || (child.status !== 'ok' && child.status !== 'stale')) continue;
         urls.push({
           name: `${source.name} / ${child.name}`,
           url: `${base}/r/${source.id}/${child.id}/config.json`,

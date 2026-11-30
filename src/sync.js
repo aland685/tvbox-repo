@@ -1,5 +1,6 @@
+import crypto from 'node:crypto';
 import { fetchText } from './fetch.js';
-import { looseJson } from './parse.js';
+import { looseJson, scrapeNav } from './parse.js';
 import { normalizeConfig } from './normalize.js';
 import { analyzeSource } from './resolve.js';
 import { hashId } from './store.js';
@@ -59,17 +60,44 @@ async function loadChild(source, child, settings) {
   if (response.kind) throw new Error(`子仓返回 ${response.kind} 文件`);
 
   const config = looseJson(response.text);
-  if (!config || !Array.isArray(config.sites)) {
-    if (config && Array.isArray(config.urls)) throw new Error('嵌套多仓暂不支持，请直接使用子仓地址');
-    throw new Error('子仓不是有效的 TVBox 配置');
+  if (config && Array.isArray(config.sites)) {
+    const normalized = normalizeConfig(config, response.finalUrl, source.id);
+    const maxSites = Number(settings.maxSitesPerChild || 800);
+    if (normalized.sites.length > maxSites) {
+      console.warn(
+        `[sync] ${source.name}/${child.name} 站点数 ${normalized.sites.length} 超过上限 ${maxSites}，已截断`
+      );
+      normalized.sites = normalized.sites.slice(0, maxSites);
+    }
+    const hash = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          sites: normalized.sites,
+          parses: normalized.parses,
+          lives: normalized.lives,
+        })
+      )
+      .digest('hex');
+    return {
+      kind: 'config',
+      config: normalized,
+      siteCount: normalized.sites.length,
+      hash,
+      finalUrl: response.finalUrl,
+    };
   }
 
-  const normalized = normalizeConfig(config, response.finalUrl, source.id);
-  return {
-    config: normalized,
-    siteCount: normalized.sites.length,
-    finalUrl: response.finalUrl,
-  };
+  if (config && Array.isArray(config.urls)) {
+    throw new Error('嵌套多仓暂不支持，请直接使用子仓地址');
+  }
+
+  if (/^\s*</.test(response.text)) {
+    const candidates = scrapeNav(response.text, response.finalUrl, settings.maxChildren);
+    return { kind: 'nav', candidates };
+  }
+
+  throw new Error('子仓不是有效的 TVBox 配置');
 }
 
 export async function syncSource(source, options = {}) {
@@ -92,7 +120,7 @@ export async function syncSource(source, options = {}) {
     } else if (root.kind === 'multi') {
       const urls = (root.config.urls || []).slice(0, settings.maxChildren);
       children = urls
-        .map((item, index) => {
+        .map((item) => {
           if (!item) return null;
           const rawUrl = typeof item === 'string' ? item : item.url;
           if (!rawUrl) return null;
@@ -117,49 +145,132 @@ export async function syncSource(source, options = {}) {
       const old = previous.get(child.id);
       if (old) {
         child.enabled = old.enabled;
-        child.status = old.status || 'idle';
-        child.siteCount = old.siteCount || 0;
-        child.lastSync = old.lastSync || 0;
       }
     }
 
-    await mapLimit(children, 4, async (child) => {
-      try {
-        const loaded = await loadChild(source, child, settings);
-        child.config = loaded.config;
-        child.siteCount = loaded.siteCount;
-        child.status = 'ok';
-        child.error = '';
-        child.lastSync = Date.now();
-      } catch (error) {
-        child.status = 'error';
-        child.error = String(error.message || error).slice(0, 300);
-        child.siteCount = 0;
-        child.config = null;
+    // 导航页最多再展开一层：导航页 -> 子导航页 -> 真实配置
+    for (let pass = 0; pass < 2; pass++) {
+      const pending = children.filter((child) => child.status === 'idle');
+      if (!pending.length) break;
+
+      await mapLimit(pending, 4, async (child) => {
+        try {
+          const loaded = await loadChild(source, child, settings);
+          if (loaded.kind === 'config') {
+            child.config = loaded.config;
+            child.hash = loaded.hash;
+            child.siteCount = loaded.siteCount;
+            child.status = 'ok';
+            child.error = '';
+            child.lastSync = Date.now();
+          } else {
+            child.navCandidates = loaded.candidates;
+            child.status = loaded.candidates.length ? 'nav' : 'error';
+            child.error = loaded.candidates.length ? '' : '导航页里没有可用配置链接';
+          }
+        } catch (error) {
+          const message = String(error.message || error).slice(0, 300);
+          const old = previous.get(child.id);
+          const cached = readChildConfig(source.id, child.id);
+          if (cached && Array.isArray(cached.sites) && cached.sites.length) {
+            child.status = 'stale';
+            child.error = message;
+            child.siteCount = cached.sites.length;
+            child.lastSync = old?.lastSync || 0;
+          } else {
+            child.status = 'error';
+            child.error = message;
+            child.siteCount = 0;
+          }
+          child.config = null;
+        }
+      });
+
+      const navChildren = children.filter(
+        (child) => child.status === 'nav' && child.navCandidates?.length
+      );
+      if (!navChildren.length || pass >= 1) break;
+
+      const existingUrls = new Set(children.map((child) => child.url));
+      const additions = [];
+      for (const nav of navChildren) {
+        for (const url of nav.navCandidates) {
+          if (existingUrls.has(url)) continue;
+          existingUrls.add(url);
+          additions.push(childFromUrl(url, '', false));
+          if (children.length + additions.length >= settings.maxChildren) break;
+        }
       }
-    });
+
+      children = children.filter((child) => child.status !== 'nav').concat(additions);
+      for (const child of additions) {
+        const old = previous.get(child.id);
+        if (old) child.enabled = old.enabled;
+      }
+    }
+
+    // 没有展开出真实配置的导航页，标记失败
+    for (const child of children) {
+      if (child.status === 'nav') {
+        child.status = 'error';
+        child.error = '导航页里没有可用配置链接';
+      }
+      delete child.navCandidates;
+    }
+
+    // 内容完全相同的子仓（同一配置的多个别名）只保留第一个
+    const seenHashes = new Map();
+    const kept = [];
+    const dropped = [];
+    for (const child of children) {
+      if (child.status === 'ok' && child.hash) {
+        if (seenHashes.has(child.hash)) {
+          dropped.push(child);
+          continue;
+        }
+        seenHashes.set(child.hash, child);
+      }
+      kept.push(child);
+    }
+    for (const child of dropped) deleteChildConfig(source.id, child.id);
+    children = kept;
 
     for (const child of children) {
       if (child.config) writeChildConfig(source.id, child.id, child.config);
-      else deleteChildConfig(source.id, child.id);
+      else if (child.status !== 'stale') deleteChildConfig(source.id, child.id);
     }
 
-    // 删掉本次已不存在的子仓缓存
     const currentIds = new Set(children.map((child) => child.id));
     for (const old of source.children || []) {
       if (!currentIds.has(old.id)) deleteChildConfig(source.id, old.id);
     }
 
-    source.children = children.map(({ config, ...meta }) => meta);
-    const failed = source.children.filter((child) => child.status === 'error').length;
+    source.children = children.map(({ config, hash, ...meta }) => meta);
+    const failed = source.children.filter(
+      (child) => child.status === 'error' || child.status === 'stale'
+    ).length;
     source.status = failed ? 'partial' : 'ok';
     source.lastSync = Date.now();
-    source.error = failed ? `${failed} 个子仓加载失败` : '';
+    source.error = failed ? `${failed} 个子仓异常` : '';
     saveSource(source);
     return source;
   } catch (error) {
-    source.status = 'error';
-    source.error = String(error.message || error).slice(0, 500);
+    const message = String(error.message || error).slice(0, 500);
+    let kept = 0;
+    for (const child of source.children || []) {
+      const cached = readChildConfig(source.id, child.id);
+      if (cached && Array.isArray(cached.sites) && cached.sites.length) {
+        child.status = 'stale';
+        child.error = message;
+        child.siteCount = cached.sites.length;
+        kept += 1;
+      } else {
+        child.status = 'error';
+        child.error = message;
+      }
+    }
+    source.status = kept ? 'partial' : 'error';
+    source.error = kept ? `同步失败，使用缓存: ${message}` : message;
     source.lastSync = Date.now();
     saveSource(source);
     return source;
