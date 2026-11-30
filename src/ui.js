@@ -50,6 +50,7 @@ export const adminHtml = `<!doctype html>
   <h1>TVBox 仓库</h1>
   <span class="muted">给 MoonTV 提供稳定入口</span>
   <span class="stats" id="stats"></span>
+  <button class="small" id="syncAll">全部同步</button>
 </header>
 <main>
   <section class="card">
@@ -118,7 +119,7 @@ function render(state) {
     for (const c of s.children || []) {
       children++;
       if (c.enabled) enabledChildren++;
-      if (c.enabled && c.status === 'ok') sites += c.siteCount || 0;
+      if (c.enabled && (c.status === 'ok' || c.status === 'stale')) sites += c.siteCount || 0;
     }
   }
   $('#stats').innerHTML = '<span>源 <b>' + sources.length + '</b></span><span>子仓 <b>' + children + '</b></span><span>已启用 <b>' + enabledChildren + '</b></span><span>站点 <b>' + sites + '</b></span>';
@@ -188,8 +189,8 @@ async function load() {
 }
 
 async function run(fn, msg) {
-  try { await fn(); toast(msg || '完成'); await load(); }
-  catch (e) { toast('失败: ' + e.message); }
+  try { await fn(); toast(msg || '完成'); await load(); return true; }
+  catch (e) { toast('失败: ' + e.message); return false; }
 }
 
 $('#addBtn').onclick = () => {
@@ -203,10 +204,16 @@ $('#addBtn').onclick = () => {
   run(() => api('/admin/api/sources', {
     method: 'POST',
     body: JSON.stringify({ name: $('#name').value.trim(), url, headers })
-  }), '已添加，正在同步').then(() => {
+  }), '已添加，正在同步').then((ok) => {
+    if (!ok) return;
     $('#name').value = ''; $('#url').value = ''; $('#headers').value = '';
   });
 };
+
+$('#syncAll').onclick = () => run(
+  () => api('/admin/api/sync-all', { method: 'POST', body: '{}' }),
+  '已开始全部同步'
+);
 
 $('#saveSettings').onclick = () => run(() => api('/admin/api/settings', {
   method: 'POST',
